@@ -5,6 +5,9 @@ __pycache__/
 # Leaderboard is personal runtime data
 zero_to_sixty_times.json
 
+# Saved background color choice
+speedometer_settings.json*
+
 # OSM data files are large (150MB+) — build them locally
 osm/
 
