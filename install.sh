@@ -58,7 +58,7 @@ echo "[3/9] Installing Orbitron font (optional, falls back to DejaVu)..."
 mkdir -p "$HOME/.fonts"
 if [ ! -f "$HOME/.fonts/Orbitron-Regular.ttf" ]; then
     curl -fsSL \
-        "https://github.com/google/fonts/raw/main/ofl/orbitron/static/Orbitron-Regular.ttf" \
+        "https://raw.githubusercontent.com/google/fonts/main/ofl/orbitron/Orbitron%5Bwght%5D.ttf" \
         -o "$HOME/.fonts/Orbitron-Regular.ttf" || \
         echo "  (font download failed — app will use DejaVu, no problem)"
 fi
