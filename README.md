@@ -17,13 +17,13 @@ run headless in a car — it boots straight to the gauge display with no desktop
 
 ## Features
 
-- Full-screen digital speedometer (factory-orange VFD aesthetic)
-- analog gauge layout — speed and 0–60 timer
+- Full-screen digital speedometer (factory-orange VFD aesthetic by default)
+- Four designs: classic half-circle gauge, large digital, round dial, and minimal
 - Real-time GPS speed, heading, altitude, and fix quality
 - 0–60 mph timer with a persistent top-5 leaderboard
 - Offline speed limit display (OpenStreetMap `maxspeed` data)
 - City and street / highway name from GPS coordinates
-- Selectable background color (press `B`), remembered across restarts
+- Selectable background, gauge color and design (`B`, `C`, `D` keys), remembered across restarts
 - 12-hour clock (US Central, DST-aware via zoneinfo)
 - GPS signal-strength bars
 - Boots directly to the cluster on power-up (systemd)
@@ -123,12 +123,18 @@ cgps                 # live view (terminal must be >= 80 columns wide)
 | `UP` / `DOWN` | Adjust speed in simulation mode |
 | `R` | Reset the 0–60 leaderboard (double-press to confirm) |
 | `B` | Next background color: amber (default), black, blue, green, red, purple, gray |
+| `C` | Next gauge color: orange (default), yellow, green, cyan, blue, purple, red, white |
+| `D` | Next design: classic (default), digital, round, minimal |
 | `Ctrl + M` | Launch Minetest (requires optional setup — see below) |
 | `Ctrl + T` | Drop to a terminal on tty2 (type `exit` to return) |
 
-The background choice is saved in `speedometer_settings.json` next to
-`speedometer.py`. To add your own color, add a line to `BACKGROUNDS` near the top
-of `speedometer.py`. Keep it dark so the orange text stays readable.
+Your choices are saved in `speedometer_settings.json` next to `speedometer.py`. To
+add your own, add a line to `COLORS` or `BACKGROUNDS` near the top of
+`speedometer.py`. Keep backgrounds dark so the text stays readable.
+
+![The four designs in different colors, simulation mode](docs/Images/Designs.jpg)
+
+The minimal design leaves out the 0–60 timer, trip, elapsed time and coordinates.
 
 ---
 

@@ -9,7 +9,8 @@ runs when asked for:  python3 speedometer.py --sim   or   SPEEDO_SIM=1
 Without it, a missing gpsd shows NO GPSD instead of fake data.
 
 Controls:  ESC = quit  |  UP/DOWN = sim speed  |  R = reset leaderboard
-           B = next background color (remembered across restarts)
+           B = next background  |  C = next gauge color  |  D = next design
+           (B, C and D choices are remembered across restarts)
 """
 
 import os
@@ -28,6 +29,7 @@ import random
 import json
 import os.path
 import tempfile
+from types import SimpleNamespace
 from datetime import datetime, timezone
 try:
     from zoneinfo import ZoneInfo
@@ -64,15 +66,6 @@ NEW_RECORD_FLASH_SEC = 4.0
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "speedometer_settings.json")
 
-# --- 90s sports-car orange palette — warm halogen/incandescent gauge glow ---
-BORDER      = (155, 78, 12)     # brighter panel outlines
-AMBER       = (255, 128, 22)    # warmer primary orange
-AMBER_HI    = (255, 178, 50)    # bright golden highlight
-RED         = (255, 70, 25)     # alerts
-LABEL       = (218, 118, 20)    # readable field labels
-UNIT        = (178, 96, 14)     # readable unit text
-DIM         = (138, 64, 10)     # visible dim/coords
-TRACK       = (50, 20, 3)
 PILL_ON_BG  = (44, 17, 2)
 PILL_ON_FG  = (255, 128, 18)
 PILL_OFF_BG = (9, 4, 0)
@@ -80,9 +73,23 @@ PILL_OFF_FG = (88, 40, 6)
 PILL_RED_BG = (55, 0, 0)
 PILL_RED_FG = (255, 70, 25)
 
+# --- Selectable gauge colors: (name, main, bright highlight, alert) ---
+# The C key cycles through these. Labels, borders and dim text are shades of the
+# main color. Use an alert color that stands out from it.
+COLORS = [
+    ("ORANGE", (255, 128, 22),  (255, 178, 50),  (255, 70, 25)),
+    ("YELLOW", (255, 214, 40),  (255, 240, 140), (255, 70, 25)),
+    ("GREEN",  (60, 235, 90),   (170, 255, 170), (255, 70, 25)),
+    ("CYAN",   (40, 220, 235),  (170, 250, 255), (255, 70, 25)),
+    ("BLUE",   (95, 165, 255),  (175, 215, 255), (255, 70, 25)),
+    ("PURPLE", (200, 130, 255), (230, 195, 255), (255, 70, 25)),
+    ("RED",    (255, 75, 65),   (255, 155, 135), (255, 255, 255)),
+    ("WHITE",  (225, 230, 235), (255, 255, 255), (255, 70, 25)),
+]
+
 # --- Selectable backgrounds: (name, screen color, panel color) ---
-# The B key cycles through these. Keep them dark: the text stays orange, so a
-# light background would be hard to read. Add your own by adding a line.
+# The B key cycles through these. Keep them dark: the text is always bright, so
+# a light background would be hard to read. Add your own by adding a line.
 BACKGROUNDS = [
     ("AMBER",  (5, 2, 0),    (13, 5, 0)),
     ("BLACK",  (0, 0, 0),    (0, 0, 0)),
@@ -93,37 +100,62 @@ BACKGROUNDS = [
     ("GRAY",   (15, 16, 18), (27, 29, 33)),
 ]
 
-def apply_background(index):
-    """Set BG, PANEL and the unlit-gauge shades that must sit just above PANEL."""
-    global BG, PANEL, SEG_OFF, HALO, FINE_TICK
-    _, BG, PANEL = BACKGROUNDS[index]
-    red, green, blue = PANEL
-    SEG_OFF   = (red + 19, green + 8, blue + 2)
-    HALO      = (red + 3, green + 2, blue + 1)
-    FINE_TICK = (red + 29, green + 13, blue + 3)
+# --- Selectable designs, drawn by the DESIGN_DRAW functions. D key cycles. ---
+DESIGNS = [("CLASSIC",), ("DIGITAL",), ("ROUND",), ("MINIMAL",)]
 
-def load_background():
-    """Index of the saved background; 0 if none is saved or it is unusable."""
+# setting name -> its choices; the first field of each choice is its name
+OPTIONS = {"background": BACKGROUNDS, "color": COLORS, "design": DESIGNS}
+
+def apply_theme(choice):
+    """Set every drawing color from the chosen background and gauge color."""
+    global BG, PANEL, SEG_OFF, HALO, FINE_TICK
+    global ACCENT, ACCENT_HI, ALERT, LABEL, UNIT, BORDER, DIM
+    _, BG, PANEL = BACKGROUNDS[choice["background"]]
+    _, ACCENT, ACCENT_HI, ALERT = COLORS[choice["color"]]
+
+    def shade(f):               # darker version of the main color
+        return tuple(round(c * f) for c in ACCENT)
+
+    def tint(f):                # panel color with a trace of the main color
+        return tuple(min(255, p + round(c * f)) for p, c in zip(PANEL, ACCENT))
+
+    LABEL  = shade(0.87)
+    UNIT   = shade(0.72)
+    BORDER = shade(0.61)
+    DIM    = shade(0.54)
+    SEG_OFF   = tint(0.075)     # unlit gauge segments
+    HALO      = tint(0.012)
+    FINE_TICK = tint(0.115)
+
+def load_choice():
+    """Saved choice as {setting: index}; anything missing or unusable is 0."""
     try:
         with open(SETTINGS_FILE) as f:
-            name = json.load(f)["background"]
-        return [b[0] for b in BACKGROUNDS].index(name)
-    except (OSError, ValueError, KeyError, TypeError):
-        return 0
+            saved = json.load(f)
+    except (OSError, ValueError):
+        saved = None
+    if not isinstance(saved, dict):
+        saved = {}
+    choice = {}
+    for key, options in OPTIONS.items():
+        names = [o[0] for o in options]
+        name = saved.get(key)
+        choice[key] = names.index(name) if name in names else 0
+    return choice
 
-def save_background(index):
+def save_choice(choice):
     # Write then rename, so losing power mid-write can't corrupt the file.
     tmp = SETTINGS_FILE + ".tmp"
     try:
         with open(tmp, "w") as f:
-            json.dump({"background": BACKGROUNDS[index][0]}, f)
+            json.dump({k: OPTIONS[k][i][0] for k, i in choice.items()}, f)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, SETTINGS_FILE)
     except OSError as e:
-        print(f"[settings] could not save background: {e}")
+        print(f"[settings] could not save: {e}")
 
-apply_background(0)
+apply_theme({"background": 0, "color": 0})
 
 DIRS = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW']
 
@@ -440,7 +472,8 @@ def load_fonts():
             return f
         return pygame.font.SysFont("monospace", size, bold=True)
     return {
-        "huge":  mk(128),         # speed number
+        "giant": mk(240),         # speed number, MINIMAL design
+        "huge":  mk(190),         # speed number, DIGITAL design
         "gauge": mk(64),          # in-gauge digital speed
         "big":   mk(34),          # stat box values
         "mid":   mk(26),          # compass, clock, coords
@@ -532,7 +565,7 @@ def run_boot(screen, fonts, clock):
         pygame.draw.line(screen, BORDER, (40, brand_y - 24), (WIDTH - 40, brand_y - 24), 1)
 
         # Brand — flicker in first 0.8s
-        flick = AMBER if elapsed >= 0.8 or int(elapsed * 14) % 3 != 0 else (150, 90, 10)
+        flick = ACCENT if elapsed >= 0.8 or int(elapsed * 14) % 3 != 0 else BORDER
         text(screen, fonts["big"],  "P I   G P S",                  cx, brand_y,      flick)
         text(screen, fonts["tiny"], "DIGITAL  SPEEDOMETER  v1.0", cx, brand_y + 30, LABEL)
 
@@ -543,7 +576,7 @@ def run_boot(screen, fonts, clock):
         pygame.draw.rect(screen, BORDER,  (bar_x, bar_y, bar_w, bar_h), width=1, border_radius=3)
         frac = shown / len(BOOT_STEPS)
         if frac > 0:
-            pygame.draw.rect(screen, AMBER,
+            pygame.draw.rect(screen, ACCENT,
                              (bar_x, bar_y, int(bar_w * frac), bar_h), border_radius=3)
         text(screen, fonts["micro"], f"{int(frac * 100):3d}%",
              bar_x + bar_w + 10, bar_y + 5, LABEL, anchor="midleft")
@@ -558,9 +591,9 @@ def run_boot(screen, fonts, clock):
             ly = log_y0 + i * line_h
             is_last = (i == shown - 1 and shown < len(BOOT_STEPS))
             cursor = " _" if (is_last and cursor_on) else "  "
-            text(screen, fonts["tiny"], f"  {lbl}{cursor}", bar_x, ly, AMBER, anchor="midleft")
+            text(screen, fonts["tiny"], f"  {lbl}{cursor}", bar_x, ly, ACCENT, anchor="midleft")
             if status:
-                col = AMBER_HI if status in ("OK", "3D LOCK", "DETECTED") else LABEL
+                col = ACCENT_HI if status in ("OK", "3D LOCK", "DETECTED") else LABEL
                 text(screen, fonts["tiny"], f"[ {status} ]",
                      bar_x + bar_w, ly, col, anchor="midright")
 
@@ -577,19 +610,19 @@ def run_boot(screen, fonts, clock):
 # DASH WIDGETS
 # ----------------------------------------------------------------------
 def draw_stat_box(screen, fonts, rect, label, value, unit, vfont="mid",
-                  vcolor=AMBER, bar_frac=None, bar_color=None):
+                  vcolor=None, bar_frac=None, bar_color=None):
     panel(screen, rect)
     text(screen, fonts["micro"], label.upper(), rect.centerx, rect.y + 13, LABEL)
-    text(screen, fonts[vfont], value, rect.centerx, rect.y + rect.h // 2 + 2, vcolor)
+    text(screen, fonts[vfont], value, rect.centerx, rect.y + rect.h // 2 + 2, vcolor or ACCENT)
     text(screen, fonts["micro"], unit.upper(), rect.centerx, rect.bottom - 11, UNIT)
     if bar_frac is not None:
         bx = rect.x + 12
         bw = rect.w - 24
         by = rect.bottom - 7
-        pygame.draw.rect(screen, TRACK, (bx, by, bw, 3), border_radius=2)
+        pygame.draw.rect(screen, SEG_OFF, (bx, by, bw, 3), border_radius=2)
         fw = int(bw * min(bar_frac, 1.0))
         if fw > 0:
-            pygame.draw.rect(screen, bar_color or AMBER, (bx, by, fw, 3), border_radius=2)
+            pygame.draw.rect(screen, bar_color or ACCENT, (bx, by, fw, 3), border_radius=2)
 
 def draw_speed_segments(screen, x, y, w, h, frac):
     n = 26
@@ -599,7 +632,7 @@ def draw_speed_segments(screen, x, y, w, h, frac):
     for i in range(n):
         sx = x + i * (seg_w + gap)
         if i < lit:
-            color = AMBER if i < 15 else (AMBER_HI if i < 21 else RED)
+            color = ACCENT if i < 15 else (ACCENT_HI if i < 21 else ALERT)
         else:
             color = SEG_OFF
         pygame.draw.rect(screen, color, (sx, y, seg_w, h), border_radius=1)
@@ -627,7 +660,7 @@ def draw_analog_gauge(screen, cx, cy, radius, speed, max_speed, spd_color, fonts
     pygame.draw.arc(screen, SEG_OFF,     rect,      0, math.pi, track_w)
 
     # --- Active arc zones: bloom → main arc → bright inner edge ---
-    zones = [(0, 70, AMBER), (70, 100, AMBER_HI), (100, max_speed, RED)]
+    zones = [(0, 70, ACCENT), (70, 100, ACCENT_HI), (100, max_speed, ALERT)]
     for z_min, z_max, z_color in zones:
         if speed > z_min:
             sa = spd_angle(min(speed, z_max))
@@ -666,10 +699,10 @@ def draw_analog_gauge(screen, cx, cy, radius, speed, max_speed, spd_color, fonts
     for s in range(0, max_speed + 1, 20):
         ip = spd_xy(s, r - track_w - 8)
         op = spd_xy(s, r - 2)
-        pygame.draw.line(screen, AMBER_HI,
+        pygame.draw.line(screen, ACCENT_HI,
                          (int(ip[0]), int(ip[1])), (int(op[0]), int(op[1])), 3)
         lx, ly = spd_xy(s, r + 15)
-        lbl = fonts["micro"].render(str(s), True, AMBER)
+        lbl = fonts["micro"].render(str(s), True, ACCENT)
         screen.blit(lbl, lbl.get_rect(center=(int(lx), int(ly))))
 
     # --- Rally needle: filled triangle, wide at hub, tapers to tip ---
@@ -685,7 +718,7 @@ def draw_analog_gauge(screen, cx, cy, radius, speed, max_speed, spd_color, fonts
     p3 = (tip_x, tip_y)
     pygame.draw.polygon(screen, DIM, [(v[0]+1, v[1]+1) for v in (p1, p2, p3)])
     pygame.draw.polygon(screen, spd_color, [p1, p2, p3])
-    pygame.draw.line(screen, AMBER_HI,
+    pygame.draw.line(screen, ACCENT_HI,
                      (int(cx - ux * tail), int(cy - uy * tail)),
                      (int(tip_x), int(tip_y)), 1)
 
@@ -726,17 +759,17 @@ def draw_signal_bars(surf, x, y_bottom, n_lit):
     for i, h in enumerate(heights):
         bx    = x + i * (bar_w + gap)
         by    = y_bottom - h
-        color = AMBER if i < n_lit else SEG_OFF
+        color = ACCENT if i < n_lit else SEG_OFF
         pygame.draw.rect(surf, color, (bx, by, bar_w, h), border_radius=1)
     return len(heights) * (bar_w + gap) - gap
 
 def draw_speed_limit_sign(screen, fonts, rect, limit_mph, current_speed):
     over    = (limit_mph is not None and current_speed > limit_mph + 5)
     val     = str(limit_mph) if limit_mph is not None else "--"
-    num_col = RED if over else (AMBER if limit_mph is not None else DIM)
+    num_col = ALERT if over else (ACCENT if limit_mph is not None else DIM)
     panel(screen, rect)
     if over:
-        pygame.draw.rect(screen, RED, rect, width=2, border_radius=4)
+        pygame.draw.rect(screen, ALERT, rect, width=2, border_radius=4)
     text(screen, fonts["micro"], "SPEED LIMIT", rect.centerx, rect.y + 13, LABEL)
     text(screen, fonts["big"],   val,           rect.centerx, rect.y + rect.h // 2 + 2, num_col)
     text(screen, fonts["micro"], "MPH",         rect.centerx, rect.bottom - 11, UNIT)
@@ -785,7 +818,7 @@ def draw_location_panel(screen, fonts, rect, city, street):
     panel(screen, city_r)
     text(screen, fonts["micro"], "CITY", city_r.centerx, city_r.y + 13, LABEL)
     city_val = city if city else "--"
-    city_col = AMBER if city else DIM
+    city_col = ACCENT if city else DIM
     _text_fit(screen, fonts["small"], city_val,
               city_r.centerx, city_r.y + city_h // 2 + 4,
               city_col, city_r.w - 12)
@@ -794,10 +827,225 @@ def draw_location_panel(screen, fonts, rect, city, street):
     panel(screen, street_r)
     text(screen, fonts["micro"], "STREET", street_r.centerx, street_r.y + 13, LABEL)
     street_val = street if street else "--"
-    street_col = AMBER if street else DIM
+    street_col = ACCENT if street else DIM
     _text_fit(screen, fonts["tiny"], street_val,
               street_r.centerx, street_r.y + street_h // 2 + 4,
               street_col, street_r.w - 12)
+
+# ----------------------------------------------------------------------
+# DESIGNS — each draws a full frame from d, the values gathered in main()
+# ----------------------------------------------------------------------
+MARGIN = 14        # left/right screen margin
+BAND_H = 76        # top band height
+
+def lat_lon_text(d):
+    return (f"LAT  {abs(d.lat):.4f}° {'N' if d.lat >= 0 else 'S'}",
+            f"LON  {abs(d.lon):.4f}° {'W' if d.lon < 0 else 'E'}")
+
+def draw_gps_status(screen, fonts, d, x):
+    """Signal bars plus fix / fault / overspeed text, in the top band."""
+    n_bars = (0 if d.mode < 2 else
+              1 if (d.mode == 2 or d.hdop > 5.0) else
+              2 if d.hdop > 3.0 else
+              3 if d.hdop > 2.0 else 4)
+    draw_signal_bars(screen, x, 64, n_bars)
+    lbl_x = x + 48   # 44px bars + 4px gap
+    if not d.live:
+        text(screen, fonts["micro"], "SIM MODE", lbl_x, 28, LABEL, anchor="midleft")
+    elif not d.gpsd_ok:
+        text(screen, fonts["micro"], "NO GPSD", lbl_x, 28, ALERT, anchor="midleft")
+    elif d.lost:
+        text(screen, fonts["micro"], "NO SIGNAL", lbl_x, 28, ALERT, anchor="midleft")
+    else:
+        text(screen, fonts["micro"], "3D FIX" if d.mode == 3 else "2D FIX",
+             lbl_x, 28, ACCENT, anchor="midleft")
+        text(screen, fonts["micro"], f"{d.sats} SATS", lbl_x, 48, LABEL, anchor="midleft")
+    if d.over:
+        text(screen, fonts["micro"], "! OVERSPD", lbl_x + 84, 28, ALERT, anchor="midleft")
+
+def draw_clock(screen, fonts, d, rect):
+    text(screen, fonts["mid"],   d.clock_str, rect.centerx, rect.y + 24,      ACCENT)
+    text(screen, fonts["micro"], d.date_str,  rect.centerx, rect.bottom - 11, LABEL)
+
+def draw_top_band(screen, fonts, d):
+    brand = pygame.Rect(MARGIN, 10, 152, 56)
+    panel(screen, brand)
+    text(screen, fonts["micro"], "PI  GPS",      brand.centerx, brand.y + 17, ACCENT)
+    text(screen, fonts["micro"], "SPEEDOMETER",  brand.centerx, brand.y + 36, LABEL)
+    draw_gps_status(screen, fonts, d, brand.right + 16)
+    clock_box = pygame.Rect(WIDTH - MARGIN - 204, 10, 204, 56)
+    panel(screen, clock_box)
+    draw_clock(screen, fonts, d, clock_box)
+
+def draw_zero_to_sixty(screen, fonts, d, rect):
+    draw_stat_box(screen, fonts, rect, "0-60 MPH", d.z_val,
+                  "NEW RECORD" if d.z_record else "seconds", "big",
+                  ACCENT_HI if (d.z_record or d.z_running) else ACCENT)
+    if d.z_record and d.flash:
+        pygame.draw.rect(screen, ACCENT_HI, rect, width=2, border_radius=4)
+
+def draw_info_box(screen, fonts, rect, label, value, font="small"):
+    """Labelled box; a long value is shortened to fit, a missing one shows --."""
+    panel(screen, rect)
+    text(screen, fonts["micro"], label, rect.centerx, rect.y + 13, LABEL)
+    _text_fit(screen, fonts[font], value or "--", rect.centerx, rect.centery + 8,
+              ACCENT if value else DIM, rect.w - 12)
+
+def draw_design_classic(screen, fonts, d):
+    """Half-circle analog gauge with a column of boxes on the right."""
+    draw_top_band(screen, fonts, d)
+    right_w = 170
+    right_x = WIDTH - MARGIN - right_w
+
+    lim_rect = pygame.Rect(right_x, BAND_H, right_w, 90)
+    draw_speed_limit_sign(screen, fonts, lim_rect, d.limit, d.speed)
+    z_rect = pygame.Rect(right_x, lim_rect.bottom + 6, right_w, 150)
+    draw_zero_to_sixty(screen, fonts, d, z_rect)
+    loc_rect = pygame.Rect(right_x, z_rect.bottom + 6, right_w,
+                           HEIGHT - 10 - z_rect.bottom - 6)
+    draw_location_panel(screen, fonts, loc_rect, d.city, d.street)
+
+    center = pygame.Rect(MARGIN, BAND_H, right_x - MARGIN - 10, HEIGHT - BAND_H - 10)
+    panel(screen, center)
+    draw_corner_marks(screen, center, ACCENT_HI)
+    cx, y = center.centerx, center.y
+    left, right = center.x + 24, center.right - 24
+
+    draw_analog_gauge(screen, cx, y + 248, 220, d.speed, MAX_SPEED, d.spd_color, fonts)
+    for rule_y in (358, 402, 440, 490):
+        pygame.draw.line(screen, BORDER, (left, y + rule_y), (right, y + rule_y), 1)
+
+    text(screen, fonts["tiny"], f"{round(d.heading):03d}°",  cx - 60, y + 380, LABEL)
+    text(screen, fonts["mid"],  deg_to_compass(d.heading),   cx + 40, y + 380, ACCENT)
+    text(screen, fonts["tiny"], f"TRIP  {d.trip}",       left,  y + 421, LABEL, anchor="midleft")
+    text(screen, fonts["tiny"], f"ELAPSED  {d.elapsed}", right, y + 421, LABEL, anchor="midright")
+    lat_str, lon_str = lat_lon_text(d)
+    text(screen, fonts["tiny"], lat_str, cx, y + 456, DIM)
+    text(screen, fonts["tiny"], lon_str, cx, y + 474, DIM)
+
+    draw_speed_segments(screen, center.x + 28, y + 502, center.w - 56, 12,
+                        min(d.speed / MAX_SPEED, 1.0))
+
+def draw_design_digital(screen, fonts, d):
+    """Large digits and a speed bar, with two rows of boxes underneath."""
+    draw_top_band(screen, fonts, d)
+    main_r = pygame.Rect(MARGIN, BAND_H, WIDTH - 2 * MARGIN, 344)
+    panel(screen, main_r)
+    draw_corner_marks(screen, main_r, ACCENT_HI)
+    text(screen, fonts["huge"], round(d.speed), main_r.centerx, main_r.y + 130, d.spd_color)
+    text(screen, fonts["mid"],  "MPH",          main_r.centerx, main_r.y + 254, LABEL)
+    bar_x, bar_w = main_r.x + 28, main_r.w - 56
+    draw_speed_segments(screen, bar_x, main_r.y + 280, bar_w, 28, min(d.speed / MAX_SPEED, 1.0))
+    for mph in range(0, MAX_SPEED + 1, 20):
+        text(screen, fonts["micro"], mph, bar_x + bar_w * mph // MAX_SPEED, main_r.y + 324, LABEL)
+
+    def row(y, widths):
+        x = MARGIN
+        for w in widths:
+            yield pygame.Rect(x, y, w, 78)
+            x += w + 6
+
+    limit_r, z_r, head_r, trip_r, time_r = row(main_r.bottom + 6, [160, 236, 194, 194, 188])
+    draw_speed_limit_sign(screen, fonts, limit_r, d.limit, d.speed)
+    draw_zero_to_sixty(screen, fonts, d, z_r)
+    draw_info_box(screen, fonts, head_r, "HEADING",
+                  f"{round(d.heading):03d}° {deg_to_compass(d.heading)}")
+    draw_info_box(screen, fonts, trip_r, "TRIP", d.trip)
+    draw_info_box(screen, fonts, time_r, "ELAPSED", d.elapsed)
+
+    city_r, street_r, pos_r = row(main_r.bottom + 90, [260, 476, 248])
+    draw_info_box(screen, fonts, city_r, "CITY", d.city)
+    draw_info_box(screen, fonts, street_r, "STREET", d.street)
+    panel(screen, pos_r)
+    lat_str, lon_str = lat_lon_text(d)
+    text(screen, fonts["tiny"], lat_str, pos_r.centerx, pos_r.centery - 13, DIM)
+    text(screen, fonts["tiny"], lon_str, pos_r.centerx, pos_r.centery + 13, DIM)
+
+def draw_round_dial(screen, fonts, cx, cy, radius, speed, spd_color):
+    """270-degree dial: 0 at lower left, MAX_SPEED at lower right."""
+    def xy(mph, rad):
+        a = math.radians(225 - 270 * max(0.0, min(mph, MAX_SPEED)) / MAX_SPEED)
+        return cx + rad * math.cos(a), cy - rad * math.sin(a)
+
+    def ring(m0, m1, outer, inner, color):
+        steps = max(2, int(m1 - m0) + 1)
+        mphs = [m0 + (m1 - m0) * i / steps for i in range(steps + 1)]
+        pygame.draw.polygon(screen, color, [xy(m, outer) for m in mphs] +
+                                           [xy(m, inner) for m in reversed(mphs)])
+
+    ring(0, MAX_SPEED, radius, radius - 18, SEG_OFF)
+    for m0, m1, color in [(0, 70, ACCENT), (70, 100, ACCENT_HI), (100, MAX_SPEED, ALERT)]:
+        if speed > m0:
+            ring(m0, min(speed, m1), radius, radius - 18, color)
+    for mph in range(0, MAX_SPEED + 1, 5):
+        major = mph % 20 == 0
+        length, color, width = ((20, ACCENT_HI, 4) if major else
+                                (13, LABEL, 2) if mph % 10 == 0 else (7, DIM, 1))
+        pygame.draw.line(screen, color, xy(mph, radius - 24), xy(mph, radius - 24 - length), width)
+        if major:
+            text(screen, fonts["tiny"], mph, *xy(mph, radius - 64), ACCENT)
+
+    # Needle: a triangle, wide at the hub
+    tip, back = xy(speed, radius - 28), xy(speed, -24)
+    dx, dy = (tip[0] - cx) / (radius - 28), (tip[1] - cy) / (radius - 28)
+    pygame.draw.polygon(screen, spd_color, [tip, (back[0] - dy * 6, back[1] + dx * 6),
+                                            (back[0] + dy * 6, back[1] - dx * 6)])
+    for rad, color in [(17, BORDER), (12, spd_color), (6, BG)]:
+        pygame.draw.circle(screen, color, (cx, cy), rad)
+    text(screen, fonts["gauge"], round(speed), cx, cy + 108, spd_color)
+    text(screen, fonts["small"], "MPH",        cx, cy + 152, LABEL)
+
+def draw_design_round(screen, fonts, d):
+    """Full round dial in the middle with boxes on both sides."""
+    draw_top_band(screen, fonts, d)
+    side_w, full_h = 200, HEIGHT - BAND_H - 10
+    box_h = (full_h - 12) // 3
+    left_x, right_x = MARGIN, WIDTH - MARGIN - side_w
+
+    def box(x, i):
+        return pygame.Rect(x, BAND_H + i * (box_h + 6), side_w, box_h)
+
+    draw_zero_to_sixty(screen, fonts, d, box(left_x, 0))
+    draw_stat_box(screen, fonts, box(left_x, 1), "HEADING", deg_to_compass(d.heading),
+                  f"{round(d.heading):03d}°", "big")
+    draw_stat_box(screen, fonts, box(left_x, 2), "TRIP", d.trip, f"ELAPSED  {d.elapsed}", "mid")
+    draw_speed_limit_sign(screen, fonts, box(right_x, 0), d.limit, d.speed)
+    draw_info_box(screen, fonts, box(right_x, 1), "CITY", d.city)
+    draw_info_box(screen, fonts, box(right_x, 2), "STREET", d.street, "tiny")
+
+    center = pygame.Rect(left_x + side_w + 8, BAND_H, right_x - left_x - side_w - 16, full_h)
+    panel(screen, center)
+    draw_corner_marks(screen, center, ACCENT_HI)
+    draw_round_dial(screen, fonts, center.centerx, center.y + 252, 238, d.speed, d.spd_color)
+    lat_str, lon_str = lat_lon_text(d)
+    text(screen, fonts["micro"], f"{lat_str}    {lon_str}", center.centerx, center.bottom - 18, DIM)
+
+def draw_design_minimal(screen, fonts, d):
+    """Speed and the essentials only, without boxes — least glare at night."""
+    draw_gps_status(screen, fonts, d, MARGIN + 6)
+    draw_clock(screen, fonts, d, pygame.Rect(WIDTH - MARGIN - 204, 10, 204, 56))
+    text(screen, fonts["giant"], round(d.speed), WIDTH // 2, 265, d.spd_color)
+    text(screen, fonts["mid"],   "MPH",          WIDTH // 2, 420, LABEL)
+    pygame.draw.line(screen, BORDER, (60, 470), (WIDTH - 60, 470), 1)
+
+    text(screen, fonts["big"],   deg_to_compass(d.heading), 130, 516, ACCENT)
+    text(screen, fonts["micro"], "HEADING",                 130, 556, LABEL)
+    _text_fit(screen, fonts["small"], d.street or "--", WIDTH // 2, 516,
+              ACCENT if d.street else DIM, 540)
+    _text_fit(screen, fonts["tiny"], d.city or "--", WIDTH // 2, 556,
+              LABEL if d.city else DIM, 540)
+    speeding = d.limit is not None and d.speed > d.limit + 5
+    text(screen, fonts["big"], "--" if d.limit is None else d.limit, WIDTH - 130, 516,
+         DIM if d.limit is None else ALERT if speeding else ACCENT)
+    text(screen, fonts["micro"], "SPEED LIMIT", WIDTH - 130, 556, LABEL)
+
+DESIGN_DRAW = {
+    "CLASSIC": draw_design_classic,
+    "DIGITAL": draw_design_digital,
+    "ROUND":   draw_design_round,
+    "MINIMAL": draw_design_minimal,
+}
+OPTION_KEYS = {pygame.K_b: "background", pygame.K_c: "color", pygame.K_d: "design"}
 
 # ----------------------------------------------------------------------
 # SPEED-LIMIT + CITY LOOKUP  (optional — cluster runs fine if unavailable)
@@ -885,9 +1133,10 @@ def main():
     # Kick off speed-limit index load in background; finishes during boot splash
     threading.Thread(target=_sl_preload, daemon=True, name="sl-preload").start()
 
-    bg_index = load_background()
-    apply_background(bg_index)
-    bg_changed_at = None
+    choice = load_choice()
+    apply_theme(choice)
+    notice = ""                 # e.g. "COLOR: BLUE", shown briefly after a change
+    notice_at = None
 
     if not run_boot(screen, fonts, clock):
         pygame.quit()
@@ -914,12 +1163,6 @@ def main():
     last_limit_t      = 0.0    # time of last speed-limit/street lookup
     last_city_t       = 0.0    # time of last city lookup
 
-    # Layout
-    col_x   = 14       # left/right margin
-    ly      = 76       # top band height
-    right_w = 170      # 0-60 timer box width
-    right_x = WIDTH - col_x - right_w  # = 840
-
     running = True
     while running:
         now = time.time()
@@ -943,11 +1186,13 @@ def main():
                         reset_done_at = now
                     else:
                         reset_armed_until = now + 3.0
-                elif e.key == pygame.K_b:
-                    bg_index = (bg_index + 1) % len(BACKGROUNDS)
-                    apply_background(bg_index)
-                    save_background(bg_index)
-                    bg_changed_at = now
+                elif e.key in OPTION_KEYS:
+                    opt = OPTION_KEYS[e.key]
+                    choice[opt] = (choice[opt] + 1) % len(OPTIONS[opt])
+                    apply_theme(choice)
+                    save_choice(choice)
+                    notice = f"{opt.upper()}: {OPTIONS[opt][choice[opt]][0]}"
+                    notice_at = now
                 elif e.key == pygame.K_m and (e.mod & pygame.KMOD_CTRL):
                     pygame.quit()
                     try:
@@ -983,8 +1228,8 @@ def main():
             reset_armed_until = None
         if reset_done_at and (now - reset_done_at) > 2.0:
             reset_done_at = None
-        if bg_changed_at and (now - bg_changed_at) > 2.0:
-            bg_changed_at = None
+        if notice_at and (now - notice_at) > 2.0:
+            notice_at = None
 
         elapsed_s = int(now - start_t)
         em, es = divmod(elapsed_s, 60)
@@ -1018,7 +1263,7 @@ def main():
         over = disp_speed > 100
         local_dt = datetime.now(_CHICAGO)
 
-        spd_color = RED if over else (AMBER_HI if disp_speed > 70 else AMBER)
+        spd_color = ALERT if over else (ACCENT_HI if disp_speed > 70 else ACCENT)
 
         # Blinking colon in local clock (12-hour US Central)
         colon     = ":" if int(now * 2) % 2 == 0 else " "
@@ -1029,133 +1274,46 @@ def main():
         # ---- DRAW ----
         screen.fill(BG)
 
-        # Top band: brand block
-        brand = pygame.Rect(col_x, 10, 152, 56)
-        panel(screen, brand)
-        text(screen, fonts["micro"], "PI  GPS",      brand.centerx, brand.y + 17, AMBER)
-        text(screen, fonts["micro"], "SPEEDOMETER",  brand.centerx, brand.y + 36, LABEL)
-
-        # GPS signal bars — old cell phone style
-        n_bars = (0 if mode < 2 else
-                  1 if (mode == 2 or hdop > 5.0) else
-                  2 if hdop > 3.0 else
-                  3 if hdop > 2.0 else 4)
-        bars_x = brand.right + 16
-        draw_signal_bars(screen, bars_x, 64, n_bars)
-        lbl_x = bars_x + 48   # 44px bars + 4px gap
-        if not gps.live:
-            text(screen, fonts["micro"], "SIM MODE", lbl_x, 28, LABEL, anchor="midleft")
-        elif not gps.gpsd_ok:
-            text(screen, fonts["micro"], "NO GPSD", lbl_x, 28, RED, anchor="midleft")
-        elif lost:
-            text(screen, fonts["micro"], "NO SIGNAL", lbl_x, 28, RED, anchor="midleft")
-        else:
-            text(screen, fonts["micro"], "3D FIX" if mode == 3 else "2D FIX",
-                 lbl_x, 28, AMBER, anchor="midleft")
-            text(screen, fonts["micro"], f"{sats} SATS", lbl_x, 48, LABEL, anchor="midleft")
-        if over:
-            text(screen, fonts["micro"], "! OVERSPD", lbl_x + 84, 28, RED, anchor="midleft")
-
-        # Top band: UTC clock (right)
-        clock_box = pygame.Rect(WIDTH - col_x - 204, 10, 204, 56)
-        panel(screen, clock_box)
-        text(screen, fonts["mid"],   clock_str,                clock_box.centerx, clock_box.y + 24,      AMBER)
-        text(screen, fonts["micro"], f"{tz_label}  {date_str}", clock_box.centerx, clock_box.bottom - 11, LABEL)
-
-        # ---- speed limit sign ----
-        lim_rect = pygame.Rect(right_x, ly, right_w, 90)
-        draw_speed_limit_sign(screen, fonts, lim_rect,
-                              cached_limit_mph if _sl_ready else None,
-                              disp_speed)
-
-        # ---- 0-60 timer box ----
         z_val, z_record = zts.display_value()
-        z_color = AMBER_HI if (z_record or zts.state == "RUNNING") else AMBER
-        z_rect = pygame.Rect(right_x, lim_rect.bottom + 6, right_w, 150)
-        draw_stat_box(screen, fonts, z_rect, "0-60 MPH", z_val,
-                      "NEW RECORD" if z_record else "seconds", "big", z_color)
-        if z_record and int(now * 3) % 2 == 0:
-            pygame.draw.rect(screen, AMBER_HI, z_rect, width=2, border_radius=4)
-
-        # ---- location panel (city + street) below 0-60 timer ----
-        loc_rect = pygame.Rect(right_x, z_rect.bottom + 6, right_w,
-                               HEIGHT - 10 - z_rect.bottom - 6)
-        draw_location_panel(screen, fonts, loc_rect,
-                            cached_city       if _cl_ready else None,
-                            cached_road_name  if _sl_ready else None)
-
-        # ---- center speedometer panel ----
-        center = pygame.Rect(col_x, ly, right_x - col_x - 10, HEIGHT - ly - 10)
-        panel(screen, center)
-        draw_corner_marks(screen, center, AMBER_HI)
-
-        # Convenience: offsets from center.y
-        cy = center.y
-        ccx = center.centerx
-        div_x1 = center.x + 24
-        div_x2 = center.right - 24
-
-        # Sunrise analog gauge + digital speed below
-        draw_analog_gauge(screen, ccx, cy + 248, 220, disp_speed, MAX_SPEED, spd_color, fonts)
-
-        pygame.draw.line(screen, BORDER, (div_x1, cy + 358), (div_x2, cy + 358), 1)
-
-        # Compass row
-        comp_y = cy + 380
-        text(screen, fonts["tiny"], f"{round(hdg):03d}°", ccx - 60, comp_y, LABEL)
-        text(screen, fonts["mid"],  deg_to_compass(hdg),  ccx + 40, comp_y, AMBER)
-
-        pygame.draw.line(screen, BORDER, (div_x1, cy + 402), (div_x2, cy + 402), 1)
-
-        # Trip + Elapsed — anchored to panel edges to prevent overlap
-        info_y = cy + 421
-        text(screen, fonts["tiny"], f"TRIP  {trip_miles:.1f} mi",
-             center.x + 24, info_y, LABEL, anchor="midleft")
-        text(screen, fonts["tiny"], f"ELAPSED  {em:02d}:{es:02d}",
-             center.right - 24, info_y, LABEL, anchor="midright")
-
-        pygame.draw.line(screen, BORDER, (div_x1, cy + 440), (div_x2, cy + 440), 1)
-
-        # Coordinates
-        lat_str = f"LAT  {abs(lat):.4f}° {'N' if lat >= 0 else 'S'}"
-        lon_str = f"LON  {abs(lon):.4f}° {'W' if lon < 0 else 'E'}"
-        text(screen, fonts["tiny"], lat_str, ccx, cy + 456, DIM)
-        text(screen, fonts["tiny"], lon_str, ccx, cy + 474, DIM)
-
-        pygame.draw.line(screen, BORDER, (div_x1, cy + 490), (div_x2, cy + 490), 1)
-
-        # Speed bar (no text labels — analog gauge already has mph scale)
-        seg_x = center.x + 28
-        seg_w = center.w - 56
-        draw_speed_segments(screen, seg_x, cy + 502, seg_w, 12,
-                            min(disp_speed / MAX_SPEED, 1.0))
+        DESIGN_DRAW[DESIGNS[choice["design"]][0]](screen, fonts, SimpleNamespace(
+            speed=disp_speed, spd_color=spd_color, over=over,
+            live=gps.live, gpsd_ok=gps.gpsd_ok, lost=lost,
+            mode=mode, sats=sats, hdop=hdop,
+            heading=hdg, lat=lat, lon=lon,
+            clock_str=clock_str, date_str=f"{tz_label}  {date_str}",
+            limit=cached_limit_mph if _sl_ready else None,
+            street=cached_road_name if _sl_ready else None,
+            city=cached_city if _cl_ready else None,
+            z_val=z_val, z_record=z_record, z_running=zts.state == "RUNNING",
+            flash=int(now * 3) % 2 == 0,
+            trip=f"{trip_miles:.1f} mi", elapsed=f"{em:02d}:{es:02d}"))
 
         # ---- GPS lost overlay ----
         if lost:
-            w_rect = pygame.Rect(WIDTH // 2 - 182, center.centery - 26, 364, 52)
+            w_rect = pygame.Rect(WIDTH // 2 - 182, 307, 364, 52)
             pygame.draw.rect(screen, (48, 0, 0), w_rect, border_radius=5)
-            pygame.draw.rect(screen, RED, w_rect, width=2, border_radius=5)
-            text(screen, fonts["small"], "!  GPS SIGNAL LOST  !", w_rect.centerx, w_rect.centery, RED)
+            pygame.draw.rect(screen, ALERT, w_rect, width=2, border_radius=5)
+            text(screen, fonts["small"], "!  GPS SIGNAL LOST  !", w_rect.centerx, w_rect.centery, ALERT)
 
-        # ---- reset confirm / done / background-name overlays ----
+        # ---- reset confirm / done / setting-changed overlays ----
         if reset_armed_until:
             r_rect = pygame.Rect(WIDTH // 2 - 202, HEIGHT - 58, 404, 44)
-            pygame.draw.rect(screen, (42, 22, 0), r_rect, border_radius=4)
-            pygame.draw.rect(screen, AMBER_HI, r_rect, width=2, border_radius=4)
+            pygame.draw.rect(screen, SEG_OFF, r_rect, border_radius=4)
+            pygame.draw.rect(screen, ACCENT_HI, r_rect, width=2, border_radius=4)
             text(screen, fonts["small"], "PRESS R AGAIN TO CLEAR TIMES",
-                 r_rect.centerx, r_rect.centery, AMBER_HI)
+                 r_rect.centerx, r_rect.centery, ACCENT_HI)
         elif reset_done_at:
             r_rect = pygame.Rect(WIDTH // 2 - 170, HEIGHT - 58, 340, 44)
-            pygame.draw.rect(screen, (42, 22, 0), r_rect, border_radius=4)
-            pygame.draw.rect(screen, AMBER, r_rect, width=2, border_radius=4)
+            pygame.draw.rect(screen, SEG_OFF, r_rect, border_radius=4)
+            pygame.draw.rect(screen, ACCENT, r_rect, width=2, border_radius=4)
             text(screen, fonts["small"], "LEADERBOARD CLEARED",
-                 r_rect.centerx, r_rect.centery, AMBER)
-        elif bg_changed_at:
+                 r_rect.centerx, r_rect.centery, ACCENT)
+        elif notice_at:
             r_rect = pygame.Rect(WIDTH // 2 - 170, HEIGHT - 58, 340, 44)
             pygame.draw.rect(screen, BG, r_rect, border_radius=4)
-            pygame.draw.rect(screen, AMBER, r_rect, width=2, border_radius=4)
-            text(screen, fonts["small"], f"BACKGROUND: {BACKGROUNDS[bg_index][0]}",
-                 r_rect.centerx, r_rect.centery, AMBER)
+            pygame.draw.rect(screen, ACCENT, r_rect, width=2, border_radius=4)
+            text(screen, fonts["small"], notice,
+                 r_rect.centerx, r_rect.centery, ACCENT)
 
         # Scanline overlay — drawn last to cover everything
         screen.blit(scanlines, (0, 0))
