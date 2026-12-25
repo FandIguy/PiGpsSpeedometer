@@ -1,5 +1,5 @@
 #!/bin/bash
-# Stealth R/T Cyberdeck -- Terminal launcher
+# Pi GPS Speedometer -- Terminal launcher
 # Invoked via os.execvp from speedometer.py on Ctrl+T.
 # This script IS the speedometer service process (execvp replaces, not forks).
 # When we exit, systemd auto-restarts the cluster (Restart=always).

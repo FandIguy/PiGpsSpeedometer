@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-STEALTH R/T GPS CLUSTER
+PI GPS SPEEDOMETER
 Amber VFD-style GPS speedometer for Raspberry Pi 5 + 7" 1024x600 display
 GPS receiver: GlobalSat BU-353N5 via gpsd
 
@@ -9,6 +9,7 @@ runs when asked for:  python3 speedometer.py --sim   or   SPEEDO_SIM=1
 Without it, a missing gpsd shows NO GPSD instead of fake data.
 
 Controls:  ESC = quit  |  UP/DOWN = sim speed  |  R = reset leaderboard
+           B = next background color (remembered across restarts)
 """
 
 import os
@@ -60,9 +61,10 @@ LEADERBOARD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 LEADERBOARD_SIZE = 5
 NEW_RECORD_FLASH_SEC = 4.0
 
+SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "speedometer_settings.json")
+
 # --- 90s sports-car orange palette — warm halogen/incandescent gauge glow ---
-BG          = (5, 2, 0)
-PANEL       = (13, 5, 0)
 BORDER      = (155, 78, 12)     # brighter panel outlines
 AMBER       = (255, 128, 22)    # warmer primary orange
 AMBER_HI    = (255, 178, 50)    # bright golden highlight
@@ -70,7 +72,6 @@ RED         = (255, 70, 25)     # alerts
 LABEL       = (218, 118, 20)    # readable field labels
 UNIT        = (178, 96, 14)     # readable unit text
 DIM         = (138, 64, 10)     # visible dim/coords
-SEG_OFF     = (32, 13, 2)
 TRACK       = (50, 20, 3)
 PILL_ON_BG  = (44, 17, 2)
 PILL_ON_FG  = (255, 128, 18)
@@ -78,6 +79,51 @@ PILL_OFF_BG = (9, 4, 0)
 PILL_OFF_FG = (88, 40, 6)
 PILL_RED_BG = (55, 0, 0)
 PILL_RED_FG = (255, 70, 25)
+
+# --- Selectable backgrounds: (name, screen color, panel color) ---
+# The B key cycles through these. Keep them dark: the text stays orange, so a
+# light background would be hard to read. Add your own by adding a line.
+BACKGROUNDS = [
+    ("AMBER",  (5, 2, 0),    (13, 5, 0)),
+    ("BLACK",  (0, 0, 0),    (0, 0, 0)),
+    ("BLUE",   (3, 9, 28),   (6, 18, 50)),
+    ("GREEN",  (2, 16, 7),   (4, 29, 13)),
+    ("RED",    (26, 2, 4),   (44, 4, 8)),
+    ("PURPLE", (16, 4, 26),  (30, 9, 46)),
+    ("GRAY",   (15, 16, 18), (27, 29, 33)),
+]
+
+def apply_background(index):
+    """Set BG, PANEL and the unlit-gauge shades that must sit just above PANEL."""
+    global BG, PANEL, SEG_OFF, HALO, FINE_TICK
+    _, BG, PANEL = BACKGROUNDS[index]
+    red, green, blue = PANEL
+    SEG_OFF   = (red + 19, green + 8, blue + 2)
+    HALO      = (red + 3, green + 2, blue + 1)
+    FINE_TICK = (red + 29, green + 13, blue + 3)
+
+def load_background():
+    """Index of the saved background; 0 if none is saved or it is unusable."""
+    try:
+        with open(SETTINGS_FILE) as f:
+            name = json.load(f)["background"]
+        return [b[0] for b in BACKGROUNDS].index(name)
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+def save_background(index):
+    # Write then rename, so losing power mid-write can't corrupt the file.
+    tmp = SETTINGS_FILE + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump({"background": BACKGROUNDS[index][0]}, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, SETTINGS_FILE)
+    except OSError as e:
+        print(f"[settings] could not save background: {e}")
+
+apply_background(0)
 
 DIRS = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW']
 
@@ -487,8 +533,8 @@ def run_boot(screen, fonts, clock):
 
         # Brand — flicker in first 0.8s
         flick = AMBER if elapsed >= 0.8 or int(elapsed * 14) % 3 != 0 else (150, 90, 10)
-        text(screen, fonts["big"],  "S T E A L T H   R / T",        cx, brand_y,      flick)
-        text(screen, fonts["tiny"], "GPS  NAVIGATION  CLUSTER  v1.0", cx, brand_y + 30, LABEL)
+        text(screen, fonts["big"],  "P I   G P S",                  cx, brand_y,      flick)
+        text(screen, fonts["tiny"], "DIGITAL  SPEEDOMETER  v1.0", cx, brand_y + 30, LABEL)
 
         pygame.draw.line(screen, BORDER, (40, brand_y + 50), (WIDTH - 40, brand_y + 50), 1)
 
@@ -577,7 +623,7 @@ def draw_analog_gauge(screen, cx, cy, radius, speed, max_speed, spd_color, fonts
         return (cx + rad * math.cos(a), cy - rad * math.sin(a))
 
     # --- Background: outer halo bloom + dim track ---
-    pygame.draw.arc(screen, (16, 7, 1),  glow_rect, 0, math.pi, track_w + 18)
+    pygame.draw.arc(screen, HALO,        glow_rect, 0, math.pi, track_w + 18)
     pygame.draw.arc(screen, SEG_OFF,     rect,      0, math.pi, track_w)
 
     # --- Active arc zones: bloom → main arc → bright inner edge ---
@@ -606,7 +652,7 @@ def draw_analog_gauge(screen, cx, cy, radius, speed, max_speed, spd_color, fonts
             continue
         ip = spd_xy(s, r - track_w - 1)
         op = spd_xy(s, r - 2)
-        pygame.draw.line(screen, (42, 18, 3),
+        pygame.draw.line(screen, FINE_TICK,
                          (int(ip[0]), int(ip[1])), (int(op[0]), int(op[1])), 1)
 
     # --- Minor ticks every 10 mph ---
@@ -827,7 +873,7 @@ def main():
             pygame.quit()
             return
 
-    pygame.display.set_caption("Stealth R/T GPS Cluster")
+    pygame.display.set_caption("Pi GPS Speedometer")
     try:
         pygame.mouse.set_visible(False)
     except pygame.error:
@@ -838,6 +884,10 @@ def main():
 
     # Kick off speed-limit index load in background; finishes during boot splash
     threading.Thread(target=_sl_preload, daemon=True, name="sl-preload").start()
+
+    bg_index = load_background()
+    apply_background(bg_index)
+    bg_changed_at = None
 
     if not run_boot(screen, fonts, clock):
         pygame.quit()
@@ -893,6 +943,11 @@ def main():
                         reset_done_at = now
                     else:
                         reset_armed_until = now + 3.0
+                elif e.key == pygame.K_b:
+                    bg_index = (bg_index + 1) % len(BACKGROUNDS)
+                    apply_background(bg_index)
+                    save_background(bg_index)
+                    bg_changed_at = now
                 elif e.key == pygame.K_m and (e.mod & pygame.KMOD_CTRL):
                     pygame.quit()
                     try:
@@ -928,6 +983,8 @@ def main():
             reset_armed_until = None
         if reset_done_at and (now - reset_done_at) > 2.0:
             reset_done_at = None
+        if bg_changed_at and (now - bg_changed_at) > 2.0:
+            bg_changed_at = None
 
         elapsed_s = int(now - start_t)
         em, es = divmod(elapsed_s, 60)
@@ -975,8 +1032,8 @@ def main():
         # Top band: brand block
         brand = pygame.Rect(col_x, 10, 152, 56)
         panel(screen, brand)
-        text(screen, fonts["micro"], "STEALTH  R/T", brand.centerx, brand.y + 17, AMBER)
-        text(screen, fonts["micro"], "GPS CLUSTER",  brand.centerx, brand.y + 36, LABEL)
+        text(screen, fonts["micro"], "PI  GPS",      brand.centerx, brand.y + 17, AMBER)
+        text(screen, fonts["micro"], "SPEEDOMETER",  brand.centerx, brand.y + 36, LABEL)
 
         # GPS signal bars — old cell phone style
         n_bars = (0 if mode < 2 else
@@ -1080,7 +1137,7 @@ def main():
             pygame.draw.rect(screen, RED, w_rect, width=2, border_radius=5)
             text(screen, fonts["small"], "!  GPS SIGNAL LOST  !", w_rect.centerx, w_rect.centery, RED)
 
-        # ---- reset confirm / done overlays ----
+        # ---- reset confirm / done / background-name overlays ----
         if reset_armed_until:
             r_rect = pygame.Rect(WIDTH // 2 - 202, HEIGHT - 58, 404, 44)
             pygame.draw.rect(screen, (42, 22, 0), r_rect, border_radius=4)
@@ -1092,6 +1149,12 @@ def main():
             pygame.draw.rect(screen, (42, 22, 0), r_rect, border_radius=4)
             pygame.draw.rect(screen, AMBER, r_rect, width=2, border_radius=4)
             text(screen, fonts["small"], "LEADERBOARD CLEARED",
+                 r_rect.centerx, r_rect.centery, AMBER)
+        elif bg_changed_at:
+            r_rect = pygame.Rect(WIDTH // 2 - 170, HEIGHT - 58, 340, 44)
+            pygame.draw.rect(screen, BG, r_rect, border_radius=4)
+            pygame.draw.rect(screen, AMBER, r_rect, width=2, border_radius=4)
+            text(screen, fonts["small"], f"BACKGROUND: {BACKGROUNDS[bg_index][0]}",
                  r_rect.centerx, r_rect.centery, AMBER)
 
         # Scanline overlay — drawn last to cover everything

@@ -21,6 +21,7 @@ run headless in a car — it boots straight to the gauge display with no desktop
 - 0–60 mph timer with a persistent top-5 leaderboard
 - Offline speed limit display (OpenStreetMap `maxspeed` data)
 - City and street / highway name from GPS coordinates
+- Selectable background color (press `B`), remembered across restarts
 - 12-hour clock (US Central, DST-aware via zoneinfo)
 - GPS signal-strength bars
 - Boots directly to the cluster on power-up (systemd)
@@ -119,8 +120,13 @@ cgps                 # live view (terminal must be >= 80 columns wide)
 | `ESC` | Quit |
 | `UP` / `DOWN` | Adjust speed in simulation mode |
 | `R` | Reset the 0–60 leaderboard (double-press to confirm) |
+| `B` | Next background color: amber (default), black, blue, green, red, purple, gray |
 | `Ctrl + M` | Launch Minetest (requires optional setup — see below) |
 | `Ctrl + T` | Drop to a terminal on tty2 (type `exit` to return) |
+
+The background choice is saved in `speedometer_settings.json` next to
+`speedometer.py`. To add your own color, add a line to `BACKGROUNDS` near the top
+of `speedometer.py`. Keep it dark so the orange text stays readable.
 
 ---
 

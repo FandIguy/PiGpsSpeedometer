@@ -1,5 +1,5 @@
 [Unit]
-Description=Stealth R/T GPS Cluster
+Description=Pi GPS Speedometer
 # Wait for gpsd AND for logind to be fully up. The logind dependency is
 # critical: without it, on a cold boot the service can start before
 # systemd-logind has created the seat session, so PAMName=login can't get a
